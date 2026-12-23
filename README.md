@@ -1,155 +1,187 @@
 <div align="center">
-  <h1 align="center">HolmesGPT — The CNCF SRE Agent</h1>
 
-  <p align="center">
-    <a href="#installation"><strong>Installation</strong></a> |
-    <a href="https://holmesgpt.dev/"><strong>Docs</strong></a> |
-    <a href="https://deepwiki.com/HolmesGPT/holmesgpt"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
-  </p>
+# AegisOps
+
+**面向 GPU 服务器与集群场景的智能运维 Agent**
+
+用自然语言发起调查，让 Agent 查询运行状态、关联日志与指标，并整理诊断依据和处理建议。
+
+[快速开始](#快速开始) · [运行原理](#运行原理) · [扩展工具](#扩展工具) · [开发路线](#开发路线)
+
 </div>
 
-Open-source AI agent for investigating production incidents and finding root causes. Works with any stack — Kubernetes, VMs, cloud providers, databases, and SaaS platforms. We are a [Cloud Native Computing Foundation](https://www.cncf.io/) sandbox project. Originally created by [Robusta.Dev](http://robusta.dev), with major contributions from [Microsoft](https://microsoft.com/).
+## 项目介绍
 
-## New: Operator Mode — Find Problems 24/7 in the Background
+AegisOps 面向 GPU 服务器管理员与 AI 基础设施维护者，将分散的系统查询组织成连续的故障调查流程。用户描述问题后，Agent 根据可用工具查询服务器、容器或观测平台，结合执行结果决定下一步，最终给出有证据支持的分析。
 
-Most AI agents are great at troubleshooting problems, but still need a human to notice something is wrong and trigger an investigation. [Operator mode](https://holmesgpt.dev/operator/) fixes that — HolmesGPT runs in the background 24/7, spots problems before your customers notice, and messages you in Slack with the fix. Connect the [GitHub integration](https://holmesgpt.dev/data-sources/builtin-toolsets/github-mcp/) and it can even open PRs to fix what it finds.
+典型问题包括：
 
-While the operator itself runs in Kubernetes, health checks can query any data source Holmes is connected to — VMs, cloud services, databases, SaaS platforms, and more.
+- 服务器当前负载如何，CPU、内存与磁盘是否存在压力？
+- GPU 利用率和显存占用如何，哪些进程正在使用资源？
+- 容器是否正常运行，相关时间段内有哪些错误日志？
+- 请求失败是否与连接池、资源限制或服务异常有关？
 
-- **[Deployment verification](https://holmesgpt.dev/operator/deployment-verification/)** — Deploy a health check alongside your app to verify the new version is healthy
-- **[Scheduled health checks](https://holmesgpt.dev/operator/scheduled-health-checks/)** — Continuously monitor services and catch regressions automatically
+项目基于 [HolmesGPT](https://github.com/HolmesGPT/holmesgpt) 构建，沿用其 Agent 引擎、工具系统和模型适配能力，围绕 GPU 运维场景开展配置、验证与扩展。当前 Python 包及 CLI 命令仍使用 `holmesgpt` / `holmes` 名称。
 
-## Features
+## 核心能力
 
-- **Petabyte-scale data**: Server-side filtering, JSON tree traversal, and tool output transformers keep large payloads out of context windows
-- **Memory-safe execution**: Per-tool memory limits, streaming large results to disk, and automatic output budgeting prevent OOM kills when querying large observability datasets
-- **[Deep integrations](https://holmesgpt.dev/data-sources/builtin-toolsets/)**: Prometheus, Grafana, Datadog, Kubernetes, and [many more](#-data-sources)—plus any [REST API](https://holmesgpt.dev/data-sources/api-toolsets/)
-- **Bidirectional alert integrations**: Fetch alerts from AlertManager, PagerDuty, OpsGenie, or Jira—and write findings back
-- **[Any LLM provider](https://holmesgpt.dev/ai-providers/)**: OpenAI, Anthropic, Azure, Bedrock, Gemini, and more
-- **No Kubernetes required**: Works with any infrastructure — VMs, bare metal, cloud services, or containers
+| 能力 | 说明 |
+|---|---|
+| 自然语言调查 | 提交问题，在交互会话中连续追问 |
+| 动态工具调用 | 将工具名称、描述和参数提供给模型，由模型选择后交给程序执行 |
+| 多轮执行反馈 | 查询结果与错误回填到对话，支持继续取证和调整查询 |
+| 服务器资源查询 | 通过 Bash 工具查询 GPU、负载、内存、磁盘和进程，取决于本机命令与权限 |
+| 容器与观测平台集成 | 提供 Docker、Kubernetes、Prometheus 等集成，使用前需配置对应数据源 |
+| 执行控制 | 支持命令审批、执行超时、重复调用检测与最大调查轮次 |
+| 上下文管理 | 对超大工具结果进行落盘或错误降级，对过长历史进行摘要压缩 |
+| 调查记录 | 可保存消息历史、工具调用和执行结果，便于回看调查过程 |
+| 扩展接口 | 支持 YAML 工具、Python Toolsets 和 MCP 工具服务接入 |
 
-## How it Works
+本地已完成模型接入、自定义 YAML 工具调查及真实服务器资源查询验证。MCP 多节点部署、独立 GPU Python 工具集和 RAG 知识库列入后续开发路线。
 
-HolmesGPT uses an **agentic loop** to query live observability data from multiple sources and identify root causes.
+## 运行原理
 
-<img width="3114" alt="holmesgpt-architecture-diagram" src="https://github.com/user-attachments/assets/f659707e-1958-4add-9238-8565a5e3713a" />
+```mermaid
+flowchart TD
+    A[用户提出运维问题] --> B[组织问题、历史与可用工具说明]
+    B --> C[大模型决定下一步]
+    C --> D{是否调用工具}
+    D -->|是| E[检查参数与审批要求]
+    E --> F[执行系统命令或调用数据源]
+    F --> G[处理结果大小并回填数据或错误]
+    G --> B
+    D -->|否| H[输出结论、证据与处理建议]
+```
 
-![HolmesGPT Investigation Demo](https://holmesgpt.dev/assets/HolmesInvestigation.gif)
+模型提出工具名称和参数，实际操作由 Python 程序完成。例如，调查 GPU 状态时，模型可以选择 Bash 工具执行 `nvidia-smi`，再根据结果查询相关进程或日志。一次调查受最大轮次等执行条件限制。
 
-### 🔗 Data Sources
+## 快速开始
 
-HolmesGPT integrates with popular observability and cloud platforms. The following data sources ("toolsets") are built-in. [Add your own](https://holmesgpt.dev/data-sources/custom-toolsets/).
+### 1. 安装项目
 
-| Data Source | Notes |
-|-------------|-------|
-| [<img src="images/integration_logos/aks-icon.png" alt="AKS" width="20" style="vertical-align: middle;"> **AKS**](https://holmesgpt.dev/data-sources/builtin-toolsets/aks/) | Azure Kubernetes Service cluster and node health diagnostics |
-| [<img src="images/integration_logos/jira-icon.png" alt="Atlassian Rovo" width="20" style="vertical-align: middle;"> **Atlassian Rovo**](https://holmesgpt.dev/data-sources/builtin-toolsets/atlassian-rovo-mcp/) | Jira issues and Confluence pages via Atlassian's hosted server (MCP) |
-| [<img src="images/integration_logos/argocd-icon.png" alt="ArgoCD" width="20" style="vertical-align: middle;"> **ArgoCD**](https://holmesgpt.dev/data-sources/builtin-toolsets/argocd/) | Get status, history and manifests and more of apps, projects and clusters |
-| [<img src="images/integration_logos/aws_logo.png" alt="AWS" width="20" style="vertical-align: middle;"> **AWS**](https://holmesgpt.dev/data-sources/builtin-toolsets/aws/) | Any AWS API via the hosted AWS MCP Server: RDS, EC2, CloudWatch, CloudTrail, Cost Explorer and more (MCP) |
-| [<img src="images/integration_logos/azure.png" alt="Azure" width="20" style="vertical-align: middle;"> **Azure**](https://holmesgpt.dev/data-sources/builtin-toolsets/azure-mcp/) | Azure resources and diagnostics (MCP) |
-| [<img src="images/integration_logos/confluence_logo.png" alt="Confluence" width="20" style="vertical-align: middle;"> **Confluence**](https://holmesgpt.dev/data-sources/builtin-toolsets/confluence/) | Private runbooks and documentation |
-| [<img src="images/integration_logos/confluence_logo.png" alt="Confluence MCP" width="20" style="vertical-align: middle;"> **Confluence (MCP)**](https://holmesgpt.dev/data-sources/builtin-toolsets/confluence-mcp/) | Private runbooks and documentation (MCP) |
-| [<img src="images/integration_logos/coralogix-icon.png" alt="Coralogix" width="20" style="vertical-align: middle;"> **Coralogix**](https://holmesgpt.dev/data-sources/builtin-toolsets/coralogix-logs/) | Retrieve logs for any resource |
-| [<img src="images/integration_logos/crossplane-icon.png" alt="Crossplane" width="20" style="vertical-align: middle;"> **Crossplane**](https://holmesgpt.dev/data-sources/builtin-toolsets/crossplane/) | Troubleshoot Crossplane providers, compositions, claims, and managed resources |
-| [<img src="images/integration_logos/datadog_logo.png" alt="Datadog" width="20" style="vertical-align: middle;"> **Datadog**](https://holmesgpt.dev/data-sources/builtin-toolsets/datadog/) | Query logs, metrics, and traces |
-| [<img src="images/integration_logos/docker_logo.png" alt="Docker" width="20" style="vertical-align: middle;"> **Docker**](https://holmesgpt.dev/data-sources/builtin-toolsets/docker/) | Get images, logs, events, history and more |
-| [<img src="images/integration_logos/opensearchserverless-icon.png" alt="Elasticsearch" width="20" style="vertical-align: middle;"> **Elasticsearch / OpenSearch**](https://holmesgpt.dev/data-sources/builtin-toolsets/elasticsearch/) | Query logs, cluster health, shard and index diagnostics |
-| [<img src="images/integration_logos/gcpmonitoring-icon.png" alt="GCP" width="20" style="vertical-align: middle;"> **GCP**](https://holmesgpt.dev/data-sources/builtin-toolsets/gcp/) | Google Cloud Platform resources (MCP) |
-| [<img src="images/integration_logos/github_logo.png" alt="GitHub" width="20" style="vertical-align: middle;"> **GitHub**](https://holmesgpt.dev/data-sources/builtin-toolsets/github-mcp/) | Repositories, issues, and pull requests (MCP) |
-| [<img src="images/integration_logos/gitlab-icon.png" alt="GitLab" width="20" style="vertical-align: middle;"> **GitLab**](https://holmesgpt.dev/data-sources/builtin-toolsets/gitlab-mcp/) | Projects, merge requests, issues, and CI/CD pipelines (MCP) |
-| [<img src="images/integration_logos/jenkins-icon.png" alt="Jenkins" width="20" style="vertical-align: middle;"> **Jenkins (MCP)**](https://holmesgpt.dev/data-sources/builtin-toolsets/jenkins-mcp/) | Build status, pipeline logs, and job history (MCP) |
-| [<img src="images/integration_logos/grafana-icon.png" alt="Grafana" width="20" style="vertical-align: middle;"> **Grafana**](https://holmesgpt.dev/data-sources/builtin-toolsets/grafanadashboards/) | Query and analyze dashboard configurations and panels |
-| [<img src="images/integration_logos/helm_logo.png" alt="Helm" width="20" style="vertical-align: middle;"> **Helm**](https://holmesgpt.dev/data-sources/builtin-toolsets/helm/) | Release status, chart metadata, and values |
-| [<img src="images/integration_logos/http-icon.png" alt="Internet" width="20" style="vertical-align: middle;"> **Internet**](https://holmesgpt.dev/data-sources/builtin-toolsets/internet/) | Public runbooks, community docs, etc. |
-| [<img src="images/integration_logos/kafka_logo.png" alt="Kafka" width="20" style="vertical-align: middle;"> **Kafka**](https://holmesgpt.dev/data-sources/builtin-toolsets/kafka/) | Fetch metadata, list consumers and topics or find lagging consumer groups |
-| [<img src="images/integration_logos/kubernetes-icon.png" alt="Kubernetes" width="20" style="vertical-align: middle;"> **Kubernetes**](https://holmesgpt.dev/data-sources/builtin-toolsets/kubernetes/) | Pod logs, K8s events, and resource status (kubectl describe) |
-| [<img src="images/integration_logos/kubernetes-icon.png" alt="Kubernetes Remediation" width="20" style="vertical-align: middle;"> **Kubernetes Remediation (MCP)**](https://holmesgpt.dev/data-sources/builtin-toolsets/kubernetes-remediation-mcp/) | Apply fixes like scaling, rollbacks, and resource edits (MCP) |
-| [<img src="images/integration_logos/grafana_loki-icon.png" alt="Loki" width="20" style="vertical-align: middle;"> **Loki**](https://holmesgpt.dev/data-sources/builtin-toolsets/grafanaloki/) | Query logs for Kubernetes resources or any query |
-| [<img src="images/integration_logos/postgres-icon.png" alt="MariaDB" width="20" style="vertical-align: middle;"> **MariaDB**](https://holmesgpt.dev/data-sources/builtin-toolsets/database-mariadb/) | MariaDB database queries and diagnostics |
-| [<img src="images/integration_logos/postgres-icon.png" alt="MongoDB" width="20" style="vertical-align: middle;"> **MongoDB**](https://holmesgpt.dev/data-sources/builtin-toolsets/mongodb/) | Query data, diagnose performance, inspect schemas, find slow operations |
-| [<img src="images/integration_logos/postgres-icon.png" alt="MongoDB Atlas" width="20" style="vertical-align: middle;"> **MongoDB Atlas**](https://holmesgpt.dev/data-sources/builtin-toolsets/mongodb-atlas/) | Cluster health, slow queries, and performance diagnostics |
-| [<img src="images/integration_logos/newrelic_logo.png" alt="NewRelic" width="20" style="vertical-align: middle;"> **NewRelic**](https://holmesgpt.dev/data-sources/builtin-toolsets/newrelic/) | Investigate alerts, query tracing data |
-| [<img src="images/integration_logos/openshift-icon.png" alt="OpenShift" width="20" style="vertical-align: middle;"> **OpenShift**](https://holmesgpt.dev/data-sources/builtin-toolsets/openshift/) | Projects, routes, builds, security context constraints, and deployment configs |
-| [<img src="images/integration_logos/prefect-icon.png" alt="Prefect" width="20" style="vertical-align: middle;"> **Prefect (MCP)**](https://holmesgpt.dev/data-sources/builtin-toolsets/prefect-mcp/) | Workflow orchestration monitoring, flow runs, and worker health (MCP) |
-| [<img src="images/integration_logos/prometheus-icon.png" alt="Prometheus" width="20" style="vertical-align: middle;"> **Prometheus**](https://holmesgpt.dev/data-sources/builtin-toolsets/prometheus/) | Investigate alerts, query metrics and generate PromQL queries |
-| [<img src="images/integration_logos/rabbit_mq_logo.png" alt="RabbitMQ" width="20" style="vertical-align: middle;"> **RabbitMQ**](https://holmesgpt.dev/data-sources/builtin-toolsets/rabbitmq/) | Partitions, memory/disk alerts, troubleshoot split-brain scenarios and more |
-| [<img src="images/integration_logos/robusta_logo.png" alt="Robusta" width="20" style="vertical-align: middle;"> **Robusta**](https://holmesgpt.dev/data-sources/builtin-toolsets/robusta/) | Multi-cluster monitoring, historical change data, runbooks, PromQL graphs and more |
-| [<img src="images/integration_logos/servicenow-icon.png" alt="ServiceNow" width="20" style="vertical-align: middle;"> **ServiceNow**](https://holmesgpt.dev/data-sources/builtin-toolsets/servicenow/) | Query tables and incident records |
-| [<img src="images/integration_logos/sentry-icon.png" alt="Sentry" width="20" style="vertical-align: middle;"> **Sentry**](https://holmesgpt.dev/data-sources/builtin-toolsets/sentry-mcp/) | Error tracking, issues, and performance monitoring (MCP) |
-| [<img src="images/integration_logos/slab_logo.png" alt="Slab" width="20" style="vertical-align: middle;"> **Slab**](https://holmesgpt.dev/data-sources/builtin-toolsets/slab/) | Team knowledge base and runbooks on demand |
-| **Splunk** | Log search and analysis (MCP) |
-| [<img src="images/integration_logos/postgres-icon.png" alt="SQL Databases" width="20" style="vertical-align: middle;"> **SQL Databases**](https://holmesgpt.dev/data-sources/builtin-toolsets/database-postgresql/) | PostgreSQL, MySQL, ClickHouse, MariaDB, SQL Server, Azure SQL, SQLite |
-| [<img src="images/integration_logos/tempo_logo.png" alt="Tempo" width="20" style="vertical-align: middle;"> **Tempo**](https://holmesgpt.dev/data-sources/builtin-toolsets/grafanatempo/) | Fetch trace info, debug issues like high latency in application |
-| [<img src="images/integration_logos/victorialogs-icon.png" alt="VictoriaLogs" width="20" style="vertical-align: middle;"> **VictoriaLogs**](https://holmesgpt.dev/data-sources/builtin-toolsets/victorialogs/) | Query logs from VictoriaLogs using LogsQL |
-| **VictoriaMetrics** | Query metrics from a Prometheus-compatible TSDB (`vmsingle` / `vmcluster`) |
-| [<img src="images/integration_logos/zabbix-icon.png" alt="Zabbix" width="20" style="vertical-align: middle;"> **Zabbix**](https://holmesgpt.dev/data-sources/builtin-toolsets/zabbix/) | Monitor hosts, problems, events, triggers, and historical metrics |
+建议使用 Python 3.11 或 3.12。仓库声明的 Python 支持范围见 [pyproject.toml](pyproject.toml)。
 
-See the [full list of built-in toolsets](https://holmesgpt.dev/data-sources/builtin-toolsets/) for additional integrations including Cilium, KubeVela, Notion, and more.
+```bash
+git clone https://github.com/wssdfsdv/AegisOps.git
+cd AegisOps
 
-### 🚀 End-to-End Automation
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "poetry==1.8.5"
+poetry install --with dev
+```
 
-HolmesGPT can fetch alerts/tickets to investigate from external systems, then write the analysis back to the source or Slack.
+### 2. 配置模型
 
-| Integration             | Status    | Notes |
-|-------------------------|-----------|-------|
-| Slack                   | ✅        | [Demo.](https://www.loom.com/share/afcd81444b1a4adfaa0bbe01c37a4847) Available via [Robusta](https://home.robusta.dev/) |
-| Microsoft Teams         | ✅        | Available via [Robusta](https://home.robusta.dev/) |
-| Prometheus/AlertManager | ✅        | Robusta or HolmesGPT CLI |
-| PagerDuty               | ✅        | HolmesGPT CLI only |
-| OpsGenie                | ✅        | HolmesGPT CLI only |
-| Jira                    | ✅        | HolmesGPT CLI only |
-| GitHub                  | ✅        | HolmesGPT CLI only |
+以 Anthropic 为例，交互输入密钥，避免把密钥写进命令或仓库：
 
-## Installation
+```bash
+IFS= read -rsp 'Anthropic API key: ' ANTHROPIC_API_KEY
+printf '\n'
+export ANTHROPIC_API_KEY
+```
 
-<a href="https://holmesgpt.dev/installation/cli-installation/">
-  <img src="images/integration_logos/all-installation-methods.png" alt="All Installation Methods" style="max-width:100%; height:auto;">
-</a>
+其他模型提供商的配置参见 [模型接入文档](docs/ai-providers/index.md)。密钥名称、模型标识和 API 地址应与实际提供商匹配。
 
-Read the [installation documentation](https://holmesgpt.dev/installation/cli-installation/) to learn how to install HolmesGPT.
+### 3. 启动交互调查
 
-## Supported LLM Providers
+```bash
+poetry run holmes ask \
+  --model anthropic/claude-sonnet-4-5-20250929 \
+  --max-steps 10 \
+  --show-tool-output \
+  --json-output-file server-trace.json
+```
 
-<a href="https://holmesgpt.dev/ai-providers/">
-  <img src="images/integration_logos/all-integration-providers.png" alt="All Integration Providers" style="max-width:100%; height:auto;">
-</a>
+进入后输入：
 
-Read the [LLM Providers documentation](https://holmesgpt.dev/ai-providers/) to learn how to set up your LLM API key.
+> 请检查本机 GPU、CPU、内存和磁盘的当前状态。只做只读查询，不修改配置或重启服务。根据实际结果说明异常和待确认事项。
 
-## Using HolmesGPT
+后续可在同一会话继续追问，输入 `/exit` 退出。查询命令需要在运行环境中可用；例如 GPU 查询需要 NVIDIA 驱动和 `nvidia-smi`。涉及未预先允许的命令时，CLI 可能请求人工确认。
 
-See the [walkthrough documentation](https://holmesgpt.dev/latest/walkthrough/) for usage guides, including:
+指定 JSON 输出文件后，交互模式在每次回答完成后更新记录。同名文件会覆盖更新；中途退出时，尚未完成的一轮不保证已保存。当前交互保存中的累计费用与 token 字段未汇总，不能直接用于成本评测。
 
-- [Interactive mode](https://holmesgpt.dev/latest/walkthrough/interactive-mode/) for asking questions and follow-ups
-- [Investigating Prometheus alerts](https://holmesgpt.dev/latest/walkthrough/investigating-prometheus-alerts/)
-- [CI/CD troubleshooting](https://holmesgpt.dev/latest/walkthrough/cicd-troubleshooting/)
+## 扩展工具
 
-## 🔐 Data Privacy
+### YAML 工具
 
-By design, HolmesGPT has **read-only access** and respects RBAC permissions. It is safe to run in production environments.
+下面是自定义文件格式示例。将日志路径替换为实际可读文件；它不会自动创建日志。
 
-## License
-Distributed under the Apache 2.0 License. See [LICENSE](https://github.com/HolmesGPT/holmesgpt/blob/master/LICENSE) for more information.
-<!-- Change License -->
+```yaml
+toolsets:
+  server_events:
+    enabled: true
+    description: "读取指定服务事件"
+    tags: [core]
+    tools:
+      - name: read_service_events
+        description: "读取服务最近的事件，检查错误及事件编号"
+        command: "tail -n 100 /path/to/service-events.log"
+```
 
-## Community
+保存为 `toolsets.yaml` 后，在启动命令中增加：
 
-Join our community to discuss the HolmesGPT roadmap and share feedback:
+```bash
+--custom-toolsets toolsets.yaml
+```
 
-- [Community Meetups](https://docs.google.com/document/d/1q3L2iUd8tNu-NmZ6QIVOJcCLHrile9CC5QguOGTn_tg/edit?tab=t.0#heading=h.ihdnrt5bstrv)
+`name` 定义模型可选择的工具名称，`description` 说明用途，`command` 绑定实际操作。自定义工具会与启用的内置工具一起加载，不等于任务级工具白名单。
 
-## Support
+### Python 与 MCP
 
-If you have any questions, feel free to message us on [HolmesGPT Slack Channel](https://cloud-native.slack.com/archives/C0A1SPQM5PZ)
+需要参数校验、结构化数据解析或专门错误处理时，可基于 `Tool` / `Toolset` 接口扩展 Python 工具。外部工具服务可通过 `mcp_servers` 配置接入，具体参见：
 
-## How to Contribute
+- [自定义工具集](docs/data-sources/custom-toolsets.md)
+- [MCP 服务接入](docs/data-sources/remote-mcp-servers.md)
+- [Bash 工具与审批规则](docs/data-sources/builtin-toolsets/bash.md)
 
-Please read our [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and instructions.
+## 项目结构
 
-For help, contact us on [Slack](https://cloud-native.slack.com/archives/C0A1SPQM5PZ) or ask [DeepWiki AI](https://deepwiki.com/HolmesGPT/holmesgpt) your questions.
+```text
+holmes/
+├── main.py                    CLI 入口
+├── config.py                  配置加载与组件创建
+├── interactive.py             交互终端与人工审批
+├── core/
+│   ├── tool_calling_llm.py     Agent 调查循环
+│   ├── llm.py                 模型调用与 LiteLLM 适配
+│   ├── tools.py               工具接口与执行结果
+│   ├── toolset_manager.py     工具集加载与状态管理
+│   ├── tools_utils/           工具执行辅助与结果存储
+│   └── truncation/            历史对话压缩
+└── plugins/
+    ├── toolsets/              数据源集成与 MCP 适配
+    ├── skills/                排查知识与操作指南
+    └── prompts/               提示词模板
+server.py                      HTTP API 服务
+holmes_operator/               Kubernetes 检查任务控制器
+tests/                         测试与 Agent 评测
+docs/                          使用和开发文档
+```
 
-Please make sure to follow the CNCF code of conduct - [details here](https://github.com/HolmesGPT/holmesgpt/blob/master/CODE_OF_CONDUCT.md).
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/HolmesGPT/holmesgpt)
+## 开发路线
 
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11586/badge)](https://www.bestpractices.dev/projects/11586)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/HolmesGPT/holmesgpt/badge)](https://scorecard.dev/viewer/?uri=github.com/HolmesGPT/holmesgpt)
+- [ ] 独立 GPU、进程和系统日志 Python 工具集，统一节点身份、采集时间与错误信息。
+- [ ] MCP 多节点部署与节点范围控制，验证节点不可达和部分查询失败的处理。
+- [ ] 结构化诊断状态与增量摘要，对比证据保留、调用成本和任务完成情况。
+- [ ] 运维知识库：关键词与向量混合检索、精排、文档来源引用。
+- [ ] 可复现的 GPU 故障评测，记录正确率、无效调用、耗时与 token 消耗。
+
+## 执行与数据边界
+
+工具以实际执行进程及数据源凭据的权限运行。命令审批控制是否执行，不能代替操作系统权限隔离；Python 虚拟环境也不是沙箱。接入生产资源前应限定可用操作、查询范围和执行身份。
+
+模型分析所需的工具结果会发送到所配置的模型服务。API 密钥、真实服务器 trace、敏感日志和个人配置应保留在受控位置，避免提交到公开仓库。
+
+## 文档与来源
+
+- [交互使用](docs/walkthrough/interactive-mode.md)
+- [上下文管理](docs/reference/context-management.md)
+- [HTTP API](docs/reference/http-api.md)
+- [后台检查 Operator](docs/operator/index.md)
+- [Agent 评测](docs/development/evaluations/index.md)
+- [上游 HolmesGPT 项目](https://github.com/HolmesGPT/holmesgpt)
+
+## 许可证
+
+本项目遵循 [Apache License 2.0](LICENSE)，保留上游版权和许可证声明。HolmesGPT 由 Robusta.dev 发起；AegisOps 的项目名称不代表其拥有上游项目的 CNCF 身份或背书。
