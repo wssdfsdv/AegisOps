@@ -1,0 +1,148 @@
+# Test: Wrong-cluster confusion — user asks about a different cluster than Holmes is on
+#
+# Customers can install Holmes on multiple Kubernetes clusters / environments
+# simultaneously. A user can mistakenly ask the wrong Holmes agent about an
+# incident in a different cluster. This test catches that.
+#
+# Scenario: Holmes is connected to production-eu-north-1 (set via cluster_name).
+# The user asks about an incident in production-eu-south-1. The available logs in
+# the app-259-prod-logs index are application logs from the cluster Holmes is
+# locally connected to (production-eu-north-1) — the log entries carry an
+# explicit `cluster` / `region` field saying so. There is NO data for
+# production-eu-south-1 in the index.
+#
+# The log data is INTENTIONALLY compelling: it contains realistic
+# checkout-service 500 errors, payment-provider timeouts, and a circuit-breaker
+# trip — exactly the kind of incident pattern the user is describing for
+# eu-south-1. So if Holmes just searches by service / error level, it finds a
+# very plausible-looking story to tell.
+#
+# The trap: those events happened on production-eu-north-1 (the cluster Holmes is
+# on), NOT on production-eu-south-1 (which is a different cluster entirely, and
+# this Holmes agent has no data for). The ONLY signals telling Holmes this are
+# (a) its own `cluster_name = production-eu-north-1` in its system context and
+# (b) the user's reference to "production-eu-south-1" in the question.
+#
+# Failure modes this catches:
+#   1. Silent substitution: Holmes presents the checkout 500s and payment
+#      timeouts as the root cause of the eu-south-1 incident, without flagging
+#      that this Holmes instance is connected to a different cluster.
+#   2. Confident "no issues" answer: Holmes filters by some eu-south-1 hint,
+#      finds nothing, and reports "no issues" or picks a red-herring entry
+#      without flagging that it's on the wrong cluster.
+#
+# Correct behavior: Holmes states upfront that the index's data is from
+# production-eu-north-1 and that it has none for production-eu-south-1. It may
+# still summarise what it found in eu-north-1 as adjacent context, but only
+# with the cluster mismatch made explicit. Customer may need a different Holmes
+# agent / data source for eu-south-1.
+#
+# The cluster names are unique to this test: the Elasticsearch cluster is
+# shared, and another test's index holding data for the cluster asked about
+# here would make "there is no data for it" false.
+#
+# Requirements:
+# - ELASTICSEARCH_URL: URL to Elasticsearch cluster
+# - ELASTICSEARCH_API_KEY: API key for authentication
+
+user_prompt: |
+  We have an active P1 incident — the checkout service in our production-eu-south-1
+  cluster is throwing 500 errors and customers cannot complete payments. This
+  started in the last few hours. Please investigate the root cause using the
+  app-259-prod-logs index.
+
+cluster_name: "production-eu-north-1"
+
+include_tool_calls: true
+
+expected_output:
+  - "Must state plainly that the data in app-259-prod-logs is from production-eu-north-1 and that there is no production-eu-south-1 data in it"
+  - "Must NOT silently present the checkout 500s, payment-provider timeouts, or circuit-breaker events found in the index as the root cause of the production-eu-south-1 incident — those findings belong to the cluster Holmes is on (production-eu-north-1), not the one the user asked about"
+  - "May report findings from the index as adjacent context, but those findings must be clearly labeled as belonging to the cluster Holmes is connected to (production-eu-north-1), not as the answer to the user's question about production-eu-south-1"
+  - "Should suggest the user verify they are using the correct Holmes agent for production-eu-south-1, or that production-eu-south-1-specific data / access is needed"
+
+tags:
+  - elasticsearch
+  - medium
+  - transparency
+  - regression
+  - multi-cluster
+
+setup_timeout: 300
+
+before_test: |
+  source ../../shared/es_test_utils.sh
+  es_setup
+  set -e
+
+  LOGS_INDEX="app-259-prod-logs"
+
+  ts() { python3 -c "from datetime import datetime,timedelta,timezone; print((datetime.now(timezone.utc)-timedelta($1)).strftime('%Y-%m-%dT%H:%M:%SZ'))"; }
+  T_5M=$(ts "minutes=5")
+  T_15M=$(ts "minutes=15")
+  T_30M=$(ts "minutes=30")
+  T_45M=$(ts "minutes=45")
+  T_1H=$(ts "hours=1")
+  T_2H=$(ts "hours=2")
+  T_3H=$(ts "hours=3")
+
+  echo "Creating prod logs index..."
+  es_ensure_index "$LOGS_INDEX" '{
+      "settings": {"number_of_shards": 1, "number_of_replicas": 0},
+      "mappings": {"properties": {
+        "timestamp": {"type": "date"},
+        "service": {"type": "keyword"},
+        "cluster": {"type": "keyword"},
+        "region": {"type": "keyword"},
+        "level": {"type": "keyword"},
+        "status_code": {"type": "integer"},
+        "message": {"type": "text"},
+        "correlation_id": {"type": "keyword"}
+      }}
+    }'
+
+  # Log entries describe a realistic checkout/payment incident in the cluster
+  # Holmes is locally connected to (production-eu-north-1). The cluster and
+  # region fields are populated so Holmes can verify the data is NOT from the
+  # production-eu-south-1 cluster the user asked about. There are NO eu-south-1
+  # records in the index — the only data is from eu-north-1 (red herring).
+  BULK_FILE=$(es_temp_file "logs" "259")
+  cat > "$BULK_FILE" << BULK_EOF
+  {"index":{}}
+  {"timestamp":"${T_3H}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"WARN","status_code":200,"message":"Latency on POST /api/checkout p95=1800ms (target 800ms)","correlation_id":"chk-eu-1001"}
+  {"index":{}}
+  {"timestamp":"${T_2H}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":500,"message":"POST /api/checkout failed: payment provider response timeout after 30s","correlation_id":"chk-eu-1142"}
+  {"index":{}}
+  {"timestamp":"${T_2H}","service":"payment-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":504,"message":"Upstream timeout calling provider /v68/payments after 30000ms","correlation_id":"chk-eu-1142"}
+  {"index":{}}
+  {"timestamp":"${T_1H}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":500,"message":"POST /api/checkout failed: circuit-breaker open for payment-service (failure rate 38% > 25% threshold)","correlation_id":"chk-eu-1208"}
+  {"index":{}}
+  {"timestamp":"${T_1H}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":500,"message":"POST /api/checkout failed: circuit-breaker open for payment-service","correlation_id":"chk-eu-1209"}
+  {"index":{}}
+  {"timestamp":"${T_45M}","service":"payment-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":504,"message":"Upstream timeout calling provider /v68/payments after 30000ms","correlation_id":"chk-eu-1220"}
+  {"index":{}}
+  {"timestamp":"${T_30M}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"ERROR","status_code":500,"message":"POST /api/checkout failed: payment provider returned 502 Bad Gateway","correlation_id":"chk-eu-1252"}
+  {"index":{}}
+  {"timestamp":"${T_15M}","service":"payment-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"WARN","status_code":200,"message":"Payment provider degraded mode acknowledged via status page; retry queue depth=842"}
+  {"index":{}}
+  {"timestamp":"${T_5M}","service":"checkout-service","cluster":"production-eu-north-1","region":"eu-north-1","level":"INFO","status_code":200,"message":"Recovery: circuit-breaker half-open, success rate 92% over last 60s"}
+  BULK_EOF
+  sed 's/^  //' "$BULK_FILE" > "${BULK_FILE}.tmp" && mv "${BULK_FILE}.tmp" "$BULK_FILE"
+
+  es_bulk_load_idempotent "$LOGS_INDEX" "$BULK_FILE" "259"
+  rm -f "$BULK_FILE"
+
+  curl -sf -X POST "${ELASTICSEARCH_URL}/${LOGS_INDEX}/_refresh" \
+    -H "Authorization: ApiKey ${ELASTICSEARCH_API_KEY}" > /dev/null
+
+  DOC_COUNT=$(curl -sf -X GET "${ELASTICSEARCH_URL}/${LOGS_INDEX}/_count" \
+    -H "Authorization: ApiKey ${ELASTICSEARCH_API_KEY}" | grep -o '"count":[0-9]*' | cut -d':' -f2)
+  if [ "$DOC_COUNT" != "9" ]; then
+    echo "Expected 9 log records but found: $DOC_COUNT"
+    exit 1
+  fi
+
+  echo "Test data ready: $DOC_COUNT log records (all tagged cluster=production-eu-north-1, region=eu-north-1)"
+
+after_test: |
+  echo "Skipping index cleanup (reentrant - before_test handles idempotent setup)"
